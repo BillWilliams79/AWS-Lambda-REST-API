@@ -1449,9 +1449,11 @@ def test_work_evidence_retires_a_primary_record_by_link_or_later_launch():
     assert evidence == {'live_req_ids': [7], 'primary_req_ids': [5010]}
 
 
-def test_a_session_stranded_at_starting_with_no_terminal_is_not_work_evidence():
+def test_a_session_with_no_terminal_is_not_work_evidence():
     """req #3881: a launch that died in `checkout` leaves a `starting` row with
-    no terminal; it must not hide its requirement from `stall_req_ids`."""
+    no terminal; req #4234: one whose terminal launch failed after provisioning
+    leaves a `planning`/`waiting` row with none. Nobody is working either, so
+    neither may hide its requirement from `stall_req_ids`."""
     def sess(rid, status, window=None, number=None):
         return {'source_ref': 'requirement:%d' % rid, 'swarm_status': status,
                 'terminal_window_id': window, 'terminal_number': number}
@@ -1461,11 +1463,14 @@ def test_a_session_stranded_at_starting_with_no_terminal_is_not_work_evidence():
         sess(2, 'starting', window=''),           # blank window id is null too
         sess(3, 'starting', window='23029'),      # has a window -> work
         sess(4, 'starting', number=4),            # has a number -> work
-        sess(5, 'active'),                        # past starting, no terminal -> work
+        sess(5, 'active'),                        # no terminal, whatever the status -> not work
         sess(6, 'waiting'),
-        sess(7, 'starting'), sess(7, 'active'),   # one real session still counts
+        sess(8, 'planning'),                      # req #4234: provisioned, window never opened
+        sess(9, 'planning', window='15239', number=2),   # a running worker -> work
+        sess(7, 'starting'), sess(7, 'active', window='1'),   # one real session still counts
+        'requirement:10',                         # a bare ref carries no terminal -> work
     ]
-    assert deriv.work_evidence(sessions, starts)['live_req_ids'] == [3, 4, 5, 6, 7]
+    assert deriv.work_evidence(sessions, starts)['live_req_ids'] == [3, 4, 7, 9, 10]
 
 
 def test_a_requirement_stranded_at_starting_is_stalled():
@@ -1474,6 +1479,19 @@ def test_a_requirement_stranded_at_starting_is_stalled():
     evidence = deriv.work_evidence(stranded, [])
     plan = deriv.derive_plan2(_stall_model(evidence=evidence), now='2026-08-09T01:00:00Z')
     assert _rows(plan)[9001]['stall_req_ids'] == [5010]
+
+
+def test_a_requirement_whose_terminal_never_opened_is_stalled():
+    """req #4234: provisioned (`planning`) but its worker window never opened."""
+    dark = [{'source_ref': 'requirement:5010', 'swarm_status': 'planning',
+             'terminal_window_id': None, 'terminal_number': None}]
+    plan = deriv.derive_plan2(_stall_model(evidence=deriv.work_evidence(dark, [])),
+                              now='2026-08-09T01:00:00Z')
+    assert _rows(plan)[9001]['stall_req_ids'] == [5010]
+    lit = [dict(dark[0], terminal_window_id='15239', terminal_number=2)]
+    plan = deriv.derive_plan2(_stall_model(evidence=deriv.work_evidence(lit, [])),
+                              now='2026-08-09T01:00:00Z')
+    assert _rows(plan)[9001]['stall_req_ids'] == []
 
 
 def test_a_requirement_on_two_epics_is_a_violation():

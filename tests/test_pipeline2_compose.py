@@ -273,10 +273,30 @@ class TestStallEvidence:
                          'initiative')['stall_req_ids'] == [plan['req_a']]
         resp = owner('POST', '/darwin_dev/swarm_sessions', body={
             'source_ref': f"requirement:{plan['req_a']}", 'swarm_status': 'active',
-            'task_name': 'p2compose-stall'})
+            'task_name': 'p2compose-stall',
+            # A session works its requirement only with a worker terminal
+            # (req #3881, #4234).
+            'terminal_window_id': '23030', 'terminal_number': 5})
         assert resp['statusCode'] == 200, resp
         session_id = int(extract_id(resp))
         try:
+            assert self._row(owner, plan)['stall_req_ids'] == []
+        finally:
+            owner('DELETE', '/darwin_dev/swarm_sessions', body={'id': session_id})
+
+    def test_a_provisioned_session_whose_terminal_never_opened_is_a_stall(
+            self, owner, plan, db_connection):
+        """req #4234 — past `starting` (Round 3 ran) but no worker window."""
+        resp = owner('POST', '/darwin_dev/swarm_sessions', body={
+            'source_ref': f"requirement:{plan['req_a']}", 'swarm_status': 'planning',
+            'task_name': 'p2compose-dark'})
+        assert resp['statusCode'] == 200, resp
+        session_id = int(extract_id(resp))
+        try:
+            assert self._row(owner, plan)['stall_req_ids'] == [plan['req_a']]
+            put = owner('PUT', '/darwin_dev/swarm_sessions', body=[{
+                'id': session_id, 'terminal_window_id': '23031', 'terminal_number': 6}])
+            assert put['statusCode'] == 200, put
             assert self._row(owner, plan)['stall_req_ids'] == []
         finally:
             owner('DELETE', '/darwin_dev/swarm_sessions', body={'id': session_id})

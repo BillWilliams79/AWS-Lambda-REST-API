@@ -1464,22 +1464,32 @@ def _named_requirement_ids(arguments):
     return found
 
 
-def _is_stranded_start(session):
-    """A `starting` session that never reached a terminal (req #3881).
+def _has_no_terminal(session):
+    """A live session no worker terminal was ever recorded for (req #3881,
+    widened by req #4234).
 
-    `/swarm-start` writes the session row at `starting` and the worker's
-    terminal is stamped once it is running. A launch that dies in `checkout`
-    leaves the row at `starting` with BOTH terminal columns null, still linked
-    to its requirement and with no terminal status — a LIVE status, so counting
-    it as work meant the requirement was never stalled and nothing anywhere told
-    a person. Only the composing route's row dicts can say so; a bare
-    `source_ref` string carries no terminal and counts as work, as it always did.
-    A fresh launch is also terminal-less for a moment: `STALL_GRACE_SECONDS`
-    covers that, as it covers every requirement just written to `development`."""
+    `/swarm-start` writes the session row at `starting`, moves it past
+    `starting` once the worktree is provisioned (Round 3), and the worker's
+    terminal is stamped when its window opens (Round 5). Two failures leave a
+    LIVE row with BOTH terminal columns null and nobody working it: a launch
+    that dies in `checkout` (still `starting`, req #3881), and one whose
+    terminal launch fails after provisioning (`planning`/`waiting`, req #4234 —
+    measured 2026-12-02: three sessions at `planning` with no window read as
+    work, so the engine reported no stall and nobody was told). Either way the
+    question is "is anybody working this?", so neither is work evidence,
+    whatever its status. Measured the same day: every live session in
+    production outside `paused` (which this read does not count) carries a
+    terminal. Only the composing route's row dicts can say so; a bare
+    `source_ref` string carries no terminal and counts as work, as it always
+    did. A fresh launch is terminal-less for its first minute or two:
+    `STALL_GRACE_SECONDS`, measured from the requirement's `started_at`, covers
+    that. It does NOT cover a new or reactivated session on a requirement
+    already in `development` (a re-launch, a `/swarm-resume` before its window
+    opens): that reads as a stall until the terminal is stamped — a brief,
+    report-only alert, the accepted cost of never calling a dark session work."""
     if not isinstance(session, dict):
         return False
-    return (session.get('swarm_status') == 'starting'
-            and session.get('terminal_window_id') in (None, '')
+    return (session.get('terminal_window_id') in (None, '')
             and session.get('terminal_number') is None)
 
 
@@ -1488,8 +1498,8 @@ def work_evidence(session_refs, start_rows):
 
     `session_refs` are the LIVE sessions — each a `source_ref` string, or a row
     dict (`source_ref`, `swarm_status`, `terminal_window_id`, `terminal_number`)
-    from which a session stranded at `starting` with no terminal is dropped
-    (req #3881: it is not work evidence). `start_rows`
+    from which a session with no terminal is dropped (req #3881, #4234: nobody
+    is working it, so it is not work evidence). `start_rows`
     are `swarm_starts` rows (`id`, `arguments`, `linked_session_count`) — every
     primary birth record and every row after the oldest of them. A primary
     record is OPEN while no session is linked to it and no LATER start names
@@ -1497,7 +1507,7 @@ def work_evidence(session_refs, start_rows):
     launch also retires it)."""
     live = sorted({rid for rid in (
         _session_requirement_id(r.get('source_ref') if isinstance(r, dict) else r)
-        for r in session_refs or () if not _is_stranded_start(r))
+        for r in session_refs or () if not _has_no_terminal(r))
         if rid is not None})
     rows = [r for r in start_rows or () if isinstance(r, dict) and isinstance(r.get('id'), int)]
     primary = set()
